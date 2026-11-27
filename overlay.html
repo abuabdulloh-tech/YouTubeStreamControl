@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>YouTube Chat OBS Overlay</title>
+<style>
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Segoe UI", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji", "Inter", Arial, sans-serif;
+  color: #ffffff;
+}
+
+#chat-container {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  width: 100%;
+  height: 100%;
+  padding: 16px;
+  gap: 8px;
+}
+
+.chat-item {
+  display: flex;
+  flex-direction: column;
+  padding: 10px 14px;
+  border-radius: 12px;
+  line-height: 1.4;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+  animation: slideIn 0.25s ease-out forwards;
+  font-size: var(--font-size, 18px);
+}
+
+.theme-glass .chat-item {
+  background: rgba(15, 18, 28, 0.72);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+
+.theme-dark .chat-item {
+  background: rgba(20, 20, 24, 0.92);
+  border-left: 4px solid #ff3b5c;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
+.theme-minimal .chat-item {
+  background: transparent;
+  padding: 4px 8px;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95), 0 0 3px rgba(0, 0, 0, 0.95);
+}
+
+.chat-item.superchat {
+  background: linear-gradient(135deg, rgba(255, 179, 0, 0.92), rgba(230, 81, 0, 0.92));
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.chat-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+  flex-wrap: wrap;
+}
+
+.author {
+  font-weight: 700;
+  color: #60a5fa;
+}
+
+.author.owner {
+  color: #fbbf24;
+}
+
+.author.moderator {
+  color: #34d399;
+}
+
+.author.member {
+  color: #4ade80;
+}
+
+.badge {
+  font-size: 0.7em;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+}
+
+.badge.owner {
+  background: #f59e0b;
+  color: #111827;
+}
+
+.badge.mod {
+  background: #10b981;
+  color: #052e16;
+}
+
+.badge.member {
+  background: #22c55e;
+  color: #052e16;
+}
+
+.amount {
+  font-size: 0.8em;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #ffffff;
+}
+
+.timestamp {
+  font-size: 0.72em;
+  color: rgba(255, 255, 255, 0.55);
+  margin-left: auto;
+}
+
+.message {
+  color: #f8fafc;
+}
+
+.emote {
+  display: inline-block;
+  height: 1.35em;
+  width: auto;
+  vertical-align: middle;
+  margin: 0 2px;
+}
+
+@keyframes slideIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+</style>
+</head>
+<body class="theme-glass">
+<div id="chat-container"></div>
+<script>
+const container = document.getElementById("chat-container");
+let config = {
+  fontSize: 18,
+  maxMessages: 25,
+  theme: "glass",
+  showTimestamps: false
+};
+let ws = null;
+let reconnectTimer = null;
+let seenIds = new Set();
+
+function applyConfig(nextConfig) {
+  config = Object.assign({}, config, nextConfig || {});
+  document.documentElement.style.setProperty("--font-size", config.fontSize + "px");
+  document.body.className = "theme-" + (config.theme || "glass");
+  trimMessages();
+}
+
+function trimMessages() {
+  while (container.children.length > config.maxMessages) {
+    const first = container.firstChild;
+    if (first && first.dataset && first.dataset.msgId) {
+      seenIds.delete(first.dataset.msgId);
+    }
+    container.removeChild(first);
+  }
+}
+
+function appendMessage(data) {
+  if (!data || !data.author) {
+    return;
+  }
+  const msgId = String(data.id || "");
+  if (msgId && seenIds.has(msgId)) {
+    return;
+  }
+  if (msgId) {
+    seenIds.add(msgId);
+  }
+
+  const item = document.createElement("div");
+  item.className = "chat-item" + (data.amount ? " superchat" : "");
+  if (msgId) {
+    item.dataset.msgId = msgId;
+  }
+
+  const header = document.createElement("div");
+  header.className = "chat-header";
+
+  if (data.is_owner) {
+    const b = document.createElement("span");
+    b.className = "badge owner";
+    b.textContent = "HOST";
+    header.appendChild(b);
+  } else if (data.is_moderator) {
+    const b = document.createElement("span");
+    b.className = "badge mod";
+    b.textContent = "MOD";
+    header.appendChild(b);
+  } else if (data.is_member) {
+    const b = document.createElement("span");
+    b.className = "badge member";
+    b.textContent = "MEMBER";
+    header.appendChild(b);
+  }
+
+  const author = document.createElement("span");
+  author.className = "author";
+  if (data.is_owner) {
+    author.classList.add("owner");
+  } else if (data.is_moderator) {
+    author.classList.add("moderator");
+  } else if (data.is_member) {
+    author.classList.add("member");
+  }
+  author.textContent = data.author;
+  header.appendChild(author);
+
+  if (data.amount) {
+    const amount = document.createElement("span");
+    amount.className = "amount";
+    amount.textContent = data.amount;
+    header.appendChild(amount);
+  }
+
+  if (config.showTimestamps && data.timestamp) {
+    const ts = document.createElement("span");
+    ts.className = "timestamp";
+    ts.textContent = data.timestamp;
+    header.appendChild(ts);
+  }
+
+  const msg = document.createElement("div");
+  msg.className = "message";
+  renderMessageContent(msg, data.message || "", data.emotes || {}, data.fallbacks || {});
+
+  item.appendChild(header);
+  item.appendChild(msg);
+  container.appendChild(item);
+  trimMessages();
+}
+
+const FALLBACK_EMOJIS = {
+  ":face-blue-smiling:": "😊",
+  ":face-orange-frowning:": "☹️",
+  ":face-red-droopy-eyes:": "🥺",
+  ":face-purple-crying:": "😭",
+  ":face-green-smiling:": "😄",
+  ":face-yellow-smiling:": "😃",
+  ":face-turquoise-covering-eyes:": "🙈",
+  ":face-turquoise-drinking-coffee:": "☕",
+  ":face-orange-raised-eyebrow:": "🤨",
+  ":face-orange-biting-nails:": "😬",
+  ":face-fuchsia-poop-shape:": "💩",
+  ":face-fuchsia-wide-eyes:": "😳",
+  ":face-pink-tears:": "🥲",
+  ":hand-pink-waving:": "👋",
+  ":hand-orange-covering-eyes:": "🫣",
+  ":hand-yellow-thumbs-up:": "👍",
+  ":hand-blue-clap:": "👏",
+  ":eyes-purple-crying:": "🥹",
+  ":heart-red:": "❤️",
+  ":fire:": "🔥",
+  ":100:": "💯",
+  ":sparkles:": "✨",
+  ":rocket:": "🚀"
+};
+
+function renderMessageContent(targetEl, text, emotes, fallbacks) {
+  const merged = Object.assign({}, FALLBACK_EMOJIS, fallbacks || {}, emotes || {});
+  const keys = Object.keys(merged).filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!keys.length) {
+    targetEl.textContent = text;
+    return;
+  }
+  const escaped = keys.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const regex = new RegExp("(" + escaped.join("|") + ")", "g");
+  let lastIndex = 0;
+  let match;
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      targetEl.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    const token = match[0];
+    const url = emotes && emotes[token];
+    const fb = (fallbacks && fallbacks[token]) || FALLBACK_EMOJIS[token] || token;
+    if (url) {
+      const img = document.createElement("img");
+      img.className = "emote";
+      img.src = url;
+      img.alt = fb;
+      img.onerror = function() {
+        img.replaceWith(document.createTextNode(fb));
+      };
+      targetEl.appendChild(img);
+    } else {
+      targetEl.appendChild(document.createTextNode(fb));
+    }
+    lastIndex = regex.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    targetEl.appendChild(document.createTextNode(text.slice(lastIndex)));
+  }
+}
+
+function connectWebSocket() {
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const wsUrl = protocol + "//" + location.host + "/ws";
+  ws = new WebSocket(wsUrl);
+
+  ws.onmessage = function(event) {
+    try {
+      const payload = JSON.parse(event.data);
+      if (payload.type === "init") {
+        applyConfig(payload.config);
+        seenIds.clear();
+        container.innerHTML = "";
+        (payload.messages || []).forEach(appendMessage);
+      } else if (payload.type === "message") {
+        appendMessage(payload.data);
+      } else if (payload.type === "config") {
+        applyConfig(payload.data);
+      } else if (payload.type === "clear") {
+        seenIds.clear();
+        container.innerHTML = "";
+      }
+    } catch (e) {
+    }
+  };
+
+  ws.onclose = function() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+    }
+    reconnectTimer = setTimeout(connectWebSocket, 2000);
+  };
+
+  ws.onerror = function() {
+    if (ws) {
+      ws.close();
+    }
+  };
+}
+
+async function pollMessages() {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    return;
+  }
+  try {
+    const res = await fetch("/api/messages", { cache: "no-store" });
+    if (!res.ok) {
+      return;
+    }
+    const payload = await res.json();
+    applyConfig(payload.config);
+    (payload.messages || []).forEach(appendMessage);
+  } catch (e) {
+  }
+}
+
+connectWebSocket();
+setInterval(pollMessages, 1500);
+</script>
+</body>
+</html>

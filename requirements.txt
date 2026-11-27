@@ -1,0 +1,4 @@
+aiohttp==3.14.5
+pytchat==0.5.5
+chat-downloader==0.2.8
+emoji==2.16.0
